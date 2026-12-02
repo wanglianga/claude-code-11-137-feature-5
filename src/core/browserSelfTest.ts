@@ -9,8 +9,10 @@ import { SceneModel } from './model';
 import { ChunkRenderer } from '../render/ChunkRenderer';
 import { createEmptyStats } from './types';
 import { affectedChunkKeys } from './coords';
-import { renderRegion, compareCanvasesCellByCell } from '../render/tileDraw';
+import { renderRegion, compareCanvasesCellByCell, canvasToPngBlob, blobToCanvas } from '../render/tileDraw';
 import { IndexedDbStorage } from './storage';
+import { renderHeight, pickHeight } from './heightRender';
+import { createDemoHeightBoxes, demoHeightGround, toRuntimeBoxes } from './height';
 
 function result(id: string, name: string, ok: boolean, detail: string): SelfTestResult {
   return { id, name, ok, detail };
@@ -172,6 +174,84 @@ export function bindBrowserSelfTestStore(store: EditorStore): void {
   editorStoreRef = store;
 }
 
+/**
+ * 真实 Canvas 等角高度检查：
+ *  用真实地面合成（HeightGroundCache 走 renderRegion）渲染两策略，逐像素断言一致；
+ *  把结果 putImageData 到真实画布 → PNG → 解码回读，逐通道比对；
+ *  全像素拾取必须与归属缓冲一致（画面最前对象/面，非二维包围框先到先得）。
+ */
+async function checkHeightRender(): Promise<SelfTestResult> {
+  try {
+    const { HeightGroundCache } = await import('../render/heightGround');
+    const bundle = createDefaultAtlas();
+    const project = createDemoProject(bundle);
+    const atlas = { image: bundle.canvas as CanvasImageSource, info: bundle.info };
+    const scene = (() => {
+      const ground = demoHeightGround();
+      const s = {
+        boxes: createDemoHeightBoxes(),
+        ground,
+        camera: { scale: 16, offsetU: 200, offsetV: 160 },
+      };
+      return s;
+    })();
+    const sampler = new HeightGroundCache().get(scene, project, atlas, 0);
+
+    const W = 200;
+    const H = 150;
+    const raster = renderHeight(scene, sampler, W, H, 'raster');
+    const ray = renderHeight(scene, sampler, W, H, 'raycast');
+    let ownerMm = 0;
+    let rgbaMm = 0;
+    for (let i = 0; i < raster.owner.length; i++) {
+      if (raster.owner[i] !== ray.owner[i] || raster.face[i] !== ray.face[i]) ownerMm++;
+    }
+    for (let i = 0; i < raster.rgba.length; i++) if (raster.rgba[i] !== ray.rgba[i]) rgbaMm++;
+    if (ownerMm !== 0 || rgbaMm !== 0) {
+      throw new Error(`双策略真实渲染不一致：归属 ${ownerMm}、RGBA ${rgbaMm}`);
+    }
+
+    // 全像素拾取与归属缓冲一致。
+    let pickBad = 0;
+    for (let py = 0; py < H; py++) {
+      for (let px = 0; px < W; px++) {
+        const idx = py * W + px;
+        const p = pickHeight(scene, sampler, px + 0.5, py + 0.5);
+        const o = raster.owner[idx];
+        if (o >= 0 && (p.kind !== 'box' || p.seq !== o)) pickBad++;
+      }
+    }
+    if (pickBad !== 0) throw new Error(`拾取与归属缓冲有 ${pickBad} 像素不一致`);
+
+    // 真实画布 PNG 导出回读。
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d')!;
+    ctx.putImageData(new ImageData(raster.rgba, W, H), 0, 0);
+    const blob = await canvasToPngBlob(canvas);
+    const back = await blobToCanvas(blob);
+    const backImg = back.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, W, H);
+    let pngMm = 0;
+    for (let i = 0; i < raster.rgba.length; i++) if (raster.rgba[i] !== backImg.data[i]) pngMm++;
+    if (pngMm !== 0) throw new Error(`高度 PNG 回读差异 ${pngMm} 通道`);
+
+    // 体身份可由稳定序号反查。
+    const runtime = toRuntimeBoxes(scene.boxes);
+    const seqSet = new Set(runtime.map((b) => b.seq));
+    if (seqSet.size !== scene.boxes.length) throw new Error('稳定对象号存在重复');
+
+    return result(
+      'browser-height',
+      '等角高度：双策略真实 Canvas 一致 + PNG 回读 + 全像素拾取',
+      true,
+      `${W}×${H} 下光栅/射线归属与 RGBA 零差异；${W * H} 像素拾取全一致；PNG ${blob.size}B 回读零差异；体覆盖 ${raster.stats.boxCoveredPixels} 像素`,
+    );
+  } catch (e) {
+    return result('browser-height', '等角高度：双策略真实 Canvas 一致 + PNG 回读 + 全像素拾取', false, (e as Error).message);
+  }
+}
+
 export async function runBrowserSelfChecks(): Promise<SelfTestResult[]> {
-  return [await checkExportAndHidden(), await checkChunkStale(), await checkIdb()];
+  return [await checkExportAndHidden(), await checkChunkStale(), await checkIdb(), await checkHeightRender()];
 }

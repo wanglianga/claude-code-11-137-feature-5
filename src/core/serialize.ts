@@ -5,6 +5,12 @@
 import type { AtlasInfo, LayerData, ProjectData, TerrainDef } from './types';
 import { validateMapping } from './masks';
 import { uid } from './model';
+import {
+  isValidHexColor,
+  normalizeHex,
+  validateBox,
+  type HeightSceneData,
+} from './height';
 
 export const PROJECT_FORMAT = 'ortho-tile-scene';
 export const PROJECT_FORMAT_VERSION = 1;
@@ -33,8 +39,84 @@ export function serializeProject(data: ProjectData): string {
       opacity: l.opacity,
       cells: { ...l.cells },
     })),
+    ...(data.heightScene
+      ? { heightScene: serializeHeightScene(data.heightScene) }
+      : {}),
   };
   return JSON.stringify(plain, null, 2);
+}
+
+/** 只挑高度场景的可持久化字段（剔除 seq/x1 等派生值）。 */
+function serializeHeightScene(scene: HeightSceneData): unknown {
+  return {
+    boxes: scene.boxes.map((b) => ({
+      id: b.id,
+      x: b.x,
+      y: b.y,
+      w: b.w,
+      h: b.h,
+      height: b.height,
+      topColor: b.topColor,
+      leftColor: b.leftColor,
+      rightColor: b.rightColor,
+      ...(b.name ? { name: b.name } : {}),
+    })),
+    ground: {
+      rect: { ...scene.ground.rect },
+      background: scene.ground.background,
+    },
+    camera: { ...scene.camera },
+  };
+}
+
+/** 严格解析高度场景；字段缺失/非法时抛出带中文说明的 Error。 */
+function parseHeightScene(raw: unknown): HeightSceneData {
+  if (!isPlainObject(raw)) throw new Error('heightScene 必须是对象');
+  if (!Array.isArray(raw.boxes)) throw new Error('heightScene.boxes 必须是数组');
+  const boxIds = new Set<string>();
+  const boxes = raw.boxes.map((b, i) => {
+    if (!isPlainObject(b)) throw new Error(`heightScene.boxes[${i}] 必须是对象`);
+    // 运行时类型由 validateBox 严格校验（含整数/正整数/颜色），这里做结构转换。
+    const clean = validateBox({
+      id: typeof b.id === 'string' && b.id ? b.id : undefined,
+      x: b.x,
+      y: b.y,
+      w: b.w,
+      h: b.h,
+      height: b.height,
+      topColor: b.topColor,
+      leftColor: b.leftColor,
+      rightColor: b.rightColor,
+      name: typeof b.name === 'string' ? b.name : undefined,
+    } as Parameters<typeof validateBox>[0]);
+    if (boxIds.has(clean.id)) throw new Error(`高度体 id 重复: ${clean.id}`);
+    boxIds.add(clean.id);
+    return clean;
+  });
+
+  if (!isPlainObject(raw.ground)) throw new Error('heightScene.ground 必须是对象');
+  const g = raw.ground;
+  if (!isPlainObject(g.rect)) throw new Error('heightScene.ground.rect 必须是对象');
+  const rect = {
+    x: expectFiniteInt(g.rect.x, 'ground.rect.x'),
+    y: expectFiniteInt(g.rect.y, 'ground.rect.y'),
+    w: expectFiniteInt(g.rect.w, 'ground.rect.w'),
+    h: expectFiniteInt(g.rect.h, 'ground.rect.h'),
+  };
+  if (rect.w <= 0 || rect.h <= 0) throw new Error('地面矩形宽高必须为正整数');
+  if (typeof g.background !== 'string' || !isValidHexColor(g.background)) {
+    throw new Error('地面背景色必须是 #rrggbb 不透明颜色');
+  }
+
+  if (!isPlainObject(raw.camera)) throw new Error('heightScene.camera 必须是对象');
+  const c = raw.camera;
+  const camera = {
+    scale: typeof c.scale === 'number' && Number.isFinite(c.scale) && c.scale > 0 ? c.scale : 22,
+    offsetU: typeof c.offsetU === 'number' && Number.isFinite(c.offsetU) ? c.offsetU : 0,
+    offsetV: typeof c.offsetV === 'number' && Number.isFinite(c.offsetV) ? c.offsetV : 0,
+  };
+
+  return { boxes, ground: { rect, background: normalizeHex(g.background) }, camera };
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -152,6 +234,12 @@ export function parseProjectFile(text: string): ProjectData {
     });
   }
 
+  // ---- 等角高度场景（可选；旧工程没有该字段，进入高度视图时惰性创建）----
+  let heightScene: HeightSceneData | undefined;
+  if (raw.heightScene !== undefined && raw.heightScene !== null) {
+    heightScene = parseHeightScene(raw.heightScene);
+  }
+
   return {
     format: PROJECT_FORMAT,
     formatVersion: PROJECT_FORMAT_VERSION,
@@ -162,6 +250,7 @@ export function parseProjectFile(text: string): ProjectData {
     atlas,
     terrains,
     layers,
+    ...(heightScene ? { heightScene } : {}),
   };
 }
 

@@ -6,7 +6,7 @@ export type IconName =
   | 'undo' | 'redo' | 'save' | 'folder' | 'png' | 'json' | 'check'
   | 'help' | 'eye' | 'eyeOff' | 'plus' | 'trash' | 'copy'
   | 'up' | 'down' | 'close' | 'upload' | 'reset' | 'zoomIn' | 'zoomOut'
-  | 'fit' | 'play' | 'layers' | 'grid' | 'spark' | 'doc';
+  | 'fit' | 'play' | 'layers' | 'grid' | 'spark' | 'doc' | 'cube' | 'map';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   brush: (
@@ -66,6 +66,21 @@ const PATHS: Record<IconName, React.ReactNode> = {
   layers: <><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></>,
   grid: <><rect x="3" y="3" width="18" height="18" rx="1" /><line x1="9" y1="3" x2="9" y2="21" /><line x1="15" y1="3" x2="15" y2="21" /><line x1="3" y1="9" x2="21" y2="9" /><line x1="3" y1="15" x2="21" y2="15" /></>,
   spark: <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />,
+  cube: (
+    <>
+      <path d="M12 2.5l8 4.5v10l-8 4.5-8-4.5V7z" />
+      <path d="M12 12l8-5" />
+      <path d="M12 12v9" />
+      <path d="M12 12L4 7" />
+    </>
+  ),
+  map: (
+    <>
+      <polygon points="9 4 3 6 3 20 9 18 15 20 21 18 21 4 15 6 9 4" />
+      <line x1="9" y1="4" x2="9" y2="18" />
+      <line x1="15" y1="6" x2="15" y2="20" />
+    </>
+  ),
   doc: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></>,
 };
 

@@ -53,6 +53,8 @@ export interface ProjectData {
   atlas: AtlasInfo;
   terrains: TerrainDef[];
   layers: LayerData[];
+  /** 等角高度预览场景（旧工程缺省；存在时随工程一起保存/恢复）。 */
+  heightScene?: import('./height').HeightSceneData;
 }
 
 export interface CellRef {

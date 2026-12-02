@@ -2,11 +2,14 @@ import { useEffect } from 'react';
 import { useStore } from './editor/useStore';
 import { TopBar } from './components/TopBar';
 import { CanvasStage } from './components/CanvasStage';
+import { HeightCanvas } from './components/HeightCanvas';
+import { HeightPanel } from './components/HeightPanel';
 import { LayerPanel } from './components/LayerPanel';
 import { TerrainPanel } from './components/TerrainPanel';
 import { InspectorPanel } from './components/InspectorPanel';
 import { StatsPanel } from './components/StatsPanel';
 import { ExportDialog } from './components/ExportDialog';
+import { HeightExportDialog } from './components/HeightExportDialog';
 import { ProjectsDialog } from './components/ProjectsDialog';
 import { SelfTestDialog } from './components/SelfTestDialog';
 import { HelpDialog } from './components/HelpDialog';
@@ -98,21 +101,29 @@ export function App() {
   return (
     <div className="app">
       <TopBar />
-      <div className="workspace">
-        <aside className="panel panel-left">
-          <LayerPanel />
-          <TerrainPanel />
-        </aside>
+      {store.heightMode ? (
+        <div className="workspace">
+          <HeightCanvas />
+          <HeightPanel />
+        </div>
+      ) : (
+        <div className="workspace">
+          <aside className="panel panel-left">
+            <LayerPanel />
+            <TerrainPanel />
+          </aside>
 
-        <CanvasStage />
+          <CanvasStage />
 
-        <aside className="panel panel-right">
-          <InspectorPanel />
-          <StatsPanel />
-        </aside>
-      </div>
+          <aside className="panel panel-right">
+            <InspectorPanel />
+            <StatsPanel />
+          </aside>
+        </div>
+      )}
 
       {store.modal === 'export' && <ExportDialog />}
+      {store.modal === 'height-export' && <HeightExportDialog />}
       {store.modal === 'projects' && <ProjectsDialog />}
       {store.modal === 'selftest' && <SelfTestDialog />}
       {store.modal === 'help' && <HelpDialog />}

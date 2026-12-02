@@ -12,6 +12,7 @@ import { planStrokeSegment, planRect } from './ops';
 import { serializeProject, parseProjectFile } from './serialize';
 import { MemoryStorage } from './storage';
 import { createDemoProject } from '../atlas/defaultAtlas';
+import { HEIGHT_SCENARIOS } from './heightSelfTest';
 
 export interface SelfTestResult {
   id: string;
@@ -364,7 +365,7 @@ const SCENARIOS: Array<{ id: string; name: string; run: Scenario }> = [
 /** 执行全部纯逻辑自检，返回逐条结果（异步场景会被等待）。 */
 export async function runCoreSelfTests(): Promise<SelfTestResult[]> {
   const results: SelfTestResult[] = [];
-  for (const s of SCENARIOS) {
+  for (const s of [...SCENARIOS, ...HEIGHT_SCENARIOS]) {
     try {
       const detail = (await s.run()) ?? '通过';
       results.push({ id: s.id, name: s.name, ok: true, detail: String(detail) });

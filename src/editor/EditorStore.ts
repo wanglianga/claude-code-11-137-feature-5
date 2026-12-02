@@ -34,8 +34,30 @@ import {
   type ProjectStorage,
 } from '../core/storage';
 import { serializeProject, parseProjectFile, downloadTextFile } from '../core/serialize';
+import { HeightGroundCache } from '../render/heightGround';
+import {
+  createBox,
+  createDemoHeightBoxes,
+  demoHeightGround,
+  ensureHeightScene,
+  faceColor,
+  toRuntimeBoxes,
+  validateBox,
+  worldToScreen,
+  type HeightBoxData,
+  type HeightFaceId,
+  type HeightSceneData,
+} from '../core/height';
+import {
+  benchmarkHeight,
+  pickHeight,
+  type HeightBenchmarkRow,
+  type HeightPickResult,
+  type HeightRenderStats,
+  type RenderStrategy,
+} from '../core/heightRender';
 
-export type ModalKind = null | 'projects' | 'export' | 'selftest' | 'help';
+export type ModalKind = null | 'projects' | 'export' | 'height-export' | 'selftest' | 'help';
 
 export interface Toast {
   id: number;
@@ -119,6 +141,21 @@ export class EditorStore {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private toastId = 0;
   private lastStatsEmit = 0;
+
+  // ---- 等角高度预览状态 ----
+  heightMode = false;
+  heightStrategy: RenderStrategy = 'raster';
+  heightViewSize = { w: 960, h: 640 };
+  heightGround = new HeightGroundCache();
+  heightPick: HeightPickResult | null = null;
+  heightHoverPick: HeightPickResult | null = null;
+  selectedHeightBoxId: string | null = null;
+  heightStats: HeightRenderStats | null = null;
+  heightBenchmark: HeightBenchmarkRow[] | [] = [];
+  /** 平面数据变化后地面纹理需要重合成的标记（高度体编辑不会置位）。 */
+  private groundDirty = true;
+  /** 平面修订号：任意图层格/显隐/透明度/映射/图集变化都 +1，作为地面重合成的可靠依据。 */
+  flatRevision = 0;
 
   // ---- React 订阅 ----
   subscribe = (fn: () => void): (() => void) => {
@@ -221,6 +258,14 @@ export class EditorStore {
     this.hover = null;
     this.gesture = null;
     this.rectDraft = null;
+    // 工程切换：高度地面缓存与拾取/选择全部重置。
+    this.heightGround = new HeightGroundCache();
+    this.groundDirty = true;
+    this.heightPick = null;
+    this.heightHoverPick = null;
+    this.selectedHeightBoxId = null;
+    this.heightBenchmark = [];
+    this.heightStats = null;
     // 活动图层默认取最顶层可见图层。
     const visibleTop = [...data.layers].reverse().find((l) => l.visible);
     this.activeLayerId = visibleTop?.id ?? data.layers[data.layers.length - 1]?.id ?? '';
@@ -461,6 +506,7 @@ export class EditorStore {
   addLayer(): void {
     const l = this.model.addLayer(`图层 ${this.model.data.layers.length + 1}`);
     this.activeLayerId = l.id;
+    this.markFlatDirty();
     this.emit();
     this.scheduleAutosave();
   }
@@ -469,6 +515,7 @@ export class EditorStore {
     const idx = this.model.data.layers.findIndex((l) => l.id === id);
     this.model.removeLayer(id);
     this.renderer.dropLayer(id);
+    this.markFlatDirty();
     if (this.activeLayerId === id) {
       const next = this.model.data.layers[Math.max(0, idx - 1)] ?? this.model.data.layers[0];
       this.activeLayerId = next?.id ?? '';
@@ -480,6 +527,7 @@ export class EditorStore {
 
   moveLayer(id: string, delta: -1 | 1): void {
     if (this.model.moveLayer(id, delta)) {
+      this.markFlatDirty();
       this.emit();
       this.scheduleAutosave();
     }
@@ -489,6 +537,7 @@ export class EditorStore {
     const copy = this.model.duplicateLayer(id);
     if (copy) {
       this.activeLayerId = copy.id;
+      this.markFlatDirty();
       this.emit();
       this.scheduleAutosave();
     }
@@ -498,6 +547,7 @@ export class EditorStore {
     const l = this.model.getLayer(id);
     if (!l) return;
     l.visible = !l.visible;
+    this.markFlatDirty();
     this.emit();
     this.scheduleAutosave();
   }
@@ -506,6 +556,7 @@ export class EditorStore {
     const l = this.model.getLayer(id);
     if (!l) return;
     l.opacity = Math.min(1, Math.max(0, opacity));
+    this.markFlatDirty();
     this.emit();
     this.scheduleAutosave();
   }
@@ -525,6 +576,7 @@ export class EditorStore {
       // 映射变更追到引用块：只有重建引用该地形的块才能用上新索引。
       const hit = this.renderer.invalidateTerrainMapping(terrainId);
       this.lastDirtyMarked = hit.length;
+      this.markFlatDirty();
       this.emit();
       this.scheduleAutosave();
     }
@@ -579,6 +631,7 @@ export class EditorStore {
     this.model.replaceAtlas(bundle.info);
     this.atlas = { image: bundle.canvas, info: bundle.info };
     this.renderer.invalidateAll();
+    this.markFlatDirty();
     this.emit();
     this.scheduleAutosave();
     this.showToast('已恢复内置虚构图集（16×4，4 地形完整映射）', 'ok');
@@ -591,6 +644,7 @@ export class EditorStore {
     if (!t) return;
     t.mapping = Array.from({ length: 16 }, (_, m) => (row !== undefined ? row * 16 + m : m));
     this.renderer.invalidateTerrainMapping(terrainId);
+    this.markFlatDirty();
     this.emit();
     this.scheduleAutosave();
   }
@@ -635,6 +689,8 @@ export class EditorStore {
       total += keys.size;
     }
     this.lastDirtyMarked = total;
+    // 平面格变化（含撤销/重做）只让高度地面纹理失效，不触碰任何高度体。
+    this.markFlatDirty();
   }
 
   // ---- 指针交互（CanvasStage 把 DOM 事件换算成 CSS 像素坐标后调用） ----
@@ -857,6 +913,243 @@ export class EditorStore {
       col: index % this.atlas.info.cols,
       row: Math.floor(index / this.atlas.info.cols),
     };
+  }
+
+  // ---- 等角高度预览 ----
+
+  /** 平面数据变化时失效地面纹理（高度体编辑不调用这里）。 */
+  private markFlatDirty(): void {
+    this.heightGround.invalidate();
+    this.groundDirty = true;
+    this.flatRevision += 1;
+  }
+
+  get heightScene(): HeightSceneData {
+    return ensureHeightScene(this.model.data);
+  }
+
+  /** 地面采样器（带缓存）；画布与导出共用，保证“相同像素采样”。 */
+  getHeightSampler() {
+    if (!this.atlas) throw new Error('图集尚未就绪');
+    return this.heightGround.get(this.heightScene, this.model.data, this.atlas, this.flatRevision);
+  }
+
+  get isGroundDirty(): boolean {
+    return this.groundDirty;
+  }
+
+  clearGroundDirtyFlag(): void {
+    this.groundDirty = false;
+  }
+
+  setHeightMode(on: boolean): void {
+    if (this.heightMode === on) return;
+    this.heightMode = on;
+    if (on) {
+      ensureHeightScene(this.model.data);
+      this.fitHeightCamera();
+    }
+    this.emit();
+  }
+
+  setHeightStrategy(s: RenderStrategy): void {
+    this.heightStrategy = s;
+    this.emit();
+  }
+
+  setHeightViewSize(w: number, h: number): void {
+    this.heightViewSize = { w, h };
+  }
+
+  setHeightStats(stats: HeightRenderStats): void {
+    this.heightStats = stats;
+  }
+
+  // ---- 高度相机（投影后坐标系的统一缩放平移）----
+
+  fitHeightCamera(): void {
+    const scene = this.heightScene;
+    const { w, h } = this.heightViewSize;
+    const r = scene.ground.rect;
+    // 包围范围取地面矩形四角与所有体角点的投影。
+    let minU = Infinity;
+    let minV = Infinity;
+    let maxU = -Infinity;
+    let maxV = -Infinity;
+    const eat = (x: number, y: number, z: number) => {
+      const u = x - y;
+      const v = (x + y) / 2 - z;
+      if (u < minU) minU = u;
+      if (v < minV) minV = v;
+      if (u > maxU) maxU = u;
+      if (v > maxV) maxV = v;
+    };
+    eat(r.x, r.y, 0);
+    eat(r.x + r.w, r.y, 0);
+    eat(r.x, r.y + r.h, 0);
+    eat(r.x + r.w, r.y + r.h, 0);
+    for (const b of toRuntimeBoxes(scene.boxes)) {
+      eat(b.x1, b.y1, b.z1);
+      eat(b.x, b.y, b.z1);
+    }
+    const pad = 28;
+    const spanU = Math.max(1e-6, maxU - minU);
+    const spanV = Math.max(1e-6, maxV - minV);
+    const scale = Math.max(4, Math.min(120, Math.min((w - pad * 2) / spanU, (h - pad * 2) / spanV)));
+    const centerU = (minU + maxU) / 2;
+    const centerV = (minV + maxV) / 2;
+    scene.camera = {
+      scale,
+      offsetU: w / 2 - centerU * scale,
+      offsetV: h / 2 - centerV * scale,
+    };
+    this.emit();
+  }
+
+  panHeightBy(dx: number, dy: number): void {
+    const cam = this.heightScene.camera;
+    cam.offsetU += dx;
+    cam.offsetV += dy;
+    this.emit();
+  }
+
+  zoomHeightAt(screenX: number, screenY: number, factor: number): void {
+    const cam = this.heightScene.camera;
+    const u = (screenX - cam.offsetU) / cam.scale;
+    const v = (screenY - cam.offsetV) / cam.scale;
+    const scale = Math.max(4, Math.min(160, cam.scale * factor));
+    cam.scale = scale;
+    cam.offsetU = screenX - u * scale;
+    cam.offsetV = screenY - v * scale;
+    this.emit();
+  }
+
+  // ---- 高度体增删改（不动二维地形；只让高度预览过期）----
+
+  addHeightBox(input?: Partial<HeightBoxData>): HeightBoxData {
+    const scene = this.heightScene;
+    // 默认放在地面矩形中心格附近，避免新体跑到画面外；其余字段走 createBox 的合法默认值。
+    const r = scene.ground.rect;
+    const box = createBox({
+      x: r.x + Math.floor(r.w / 2) - 1,
+      y: r.y + Math.floor(r.h / 2) - 1,
+      ...input,
+    });
+    scene.boxes.push(box);
+    this.selectedHeightBoxId = box.id;
+    this.emit();
+    this.scheduleAutosave();
+    return box;
+  }
+
+  updateHeightBox(id: string, patch: Partial<HeightBoxData>): void {
+    const scene = this.heightScene;
+    const i = scene.boxes.findIndex((b) => b.id === id);
+    if (i < 0) return;
+    const merged = validateBox({ ...scene.boxes[i], ...patch, id: scene.boxes[i].id });
+    scene.boxes[i] = merged;
+    this.emit();
+    this.scheduleAutosave();
+  }
+
+  removeHeightBox(id: string): void {
+    const scene = this.heightScene;
+    const before = scene.boxes.length;
+    scene.boxes = scene.boxes.filter((b) => b.id !== id);
+    if (scene.boxes.length === before) return;
+    if (this.selectedHeightBoxId === id) this.selectedHeightBoxId = null;
+    if (this.heightPick?.boxId === id) this.heightPick = null;
+    // 删除前景体后画面每帧从当前场景重算，后体与地面立即露出，无需额外失效。
+    this.emit();
+    this.scheduleAutosave();
+  }
+
+  selectHeightBox(id: string | null): void {
+    this.selectedHeightBoxId = id;
+    this.emit();
+  }
+
+  setBoxFaceColor(id: string, face: HeightFaceId, color: string): void {
+    const box = this.heightScene.boxes.find((b) => b.id === id);
+    if (!box) return;
+    const patch =
+      face === 'top' ? { topColor: color } : face === 'left' ? { leftColor: color } : { rightColor: color };
+    this.updateHeightBox(id, patch);
+  }
+
+  /** 当前选中体某面的颜色（面板取色用）。 */
+  boxFaceColor(id: string, face: HeightFaceId): string {
+    const box = this.heightScene.boxes.find((b) => b.id === id);
+    return box ? faceColor(box, face) : '#888888';
+  }
+
+  setGroundRect(patch: Partial<HeightSceneData['ground']['rect']>): void {
+    const scene = this.heightScene;
+    scene.ground.rect = { ...scene.ground.rect, ...patch };
+    this.markFlatDirty();
+    this.emit();
+    this.scheduleAutosave();
+  }
+
+  setGroundBackground(color: string): void {
+    const scene = this.heightScene;
+    scene.ground.background = color;
+    this.markFlatDirty();
+    this.emit();
+    this.scheduleAutosave();
+  }
+
+  loadDemoHeight(): void {
+    const scene = this.heightScene;
+    scene.boxes = createDemoHeightBoxes();
+    scene.ground = demoHeightGround();
+    this.selectedHeightBoxId = null;
+    this.heightPick = null;
+    this.markFlatDirty();
+    this.fitHeightCamera();
+    this.showToast('已载入高度演示场景：高矮交错、投影重叠、紧贴与同深度相接面', 'ok');
+    this.scheduleAutosave();
+  }
+
+  // ---- 拾取（与画面同一裁决，返回反算世界点）----
+
+  pickHeightAt(screenX: number, screenY: number, hover: boolean): HeightPickResult {
+    const pick = pickHeight(this.heightScene, this.getHeightSampler(), screenX, screenY);
+    if (hover) {
+      this.heightHoverPick = pick;
+    } else {
+      this.heightPick = pick;
+      if (pick.kind === 'box') this.selectedHeightBoxId = pick.boxId;
+    }
+    this.emit();
+    return pick;
+  }
+
+  clearHeightPick(): void {
+    this.heightPick = null;
+    this.heightHoverPick = null;
+    this.emit();
+  }
+
+  /** 平面选中格在高度视图中的屏幕标记位置（同一位置标记）。 */
+  flatMarkerScreen(): { u: number; v: number } | null {
+    const sel = this.selected;
+    if (!sel) return null;
+    return worldToScreen({ x: sel.x + 0.5, y: sel.y + 0.5, z: 0 }, this.heightScene.camera);
+  }
+
+  // ---- 基准测量：同场景逐步增大窗口，记录工作/内存指标 ----
+
+  runHeightBenchmark(): HeightBenchmarkRow[] {
+    const { w, h } = this.heightViewSize;
+    const factors = [0.5, 1, 1.5, 2];
+    const sizes = factors.map((f) => ({
+      width: Math.max(64, Math.round(w * f)),
+      height: Math.max(64, Math.round(h * f)),
+    }));
+    this.heightBenchmark = benchmarkHeight(this.heightScene, this.getHeightSampler(), sizes);
+    this.emit();
+    return this.heightBenchmark;
   }
 }
 

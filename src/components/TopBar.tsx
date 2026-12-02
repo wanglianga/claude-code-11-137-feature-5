@@ -28,6 +28,25 @@ export function TopBar() {
         </div>
       </div>
 
+      <div className="tb-group" role="toolbar" aria-label="视图切换" title="平面编辑 / 等角高度预览">
+        <button
+          className={`tool-btn ${!store.heightMode ? 'active' : ''}`}
+          onClick={() => store.setHeightMode(false)}
+          title="平面瓦片编辑"
+        >
+          <Icon name="map" />
+          <span className="btn-label">平面</span>
+        </button>
+        <button
+          className={`tool-btn ${store.heightMode ? 'active' : ''}`}
+          onClick={() => store.setHeightMode(true)}
+          title="等角高度预览（独立深度裁决，不调用角色碰撞）"
+        >
+          <Icon name="cube" />
+          <span className="btn-label">高度</span>
+        </button>
+      </div>
+
       <div className="tb-group" role="toolbar" aria-label="工具">
         {TOOLS.map((t) => (
           <button
@@ -150,6 +169,12 @@ export function TopBar() {
           <Icon name="png" />
           <span className="btn-label">导出PNG</span>
         </button>
+        {store.heightMode && (
+          <button className="icon-btn primary" title="导出等角高度 PNG（相同采样与遮挡规则）" onClick={() => store.setModal('height-export')}>
+            <Icon name="cube" />
+            <span className="btn-label">高度PNG</span>
+          </button>
+        )}
         <button className="icon-btn" title="使用说明与验证步骤" onClick={() => store.setModal('help')}>
           <Icon name="help" />
         </button>
